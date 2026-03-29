@@ -23,7 +23,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "height": 720,
     "fps": 30,
     "font_size": 64,
-    "font_query": "DejaVu Sans Bold",
+    "font_query": "DejaVu Sans",
+    "bold": False,
     "output_path": "generated_type_demo.mp4",
     "background_color": "#ffffff",
     "default_text_color": "#27272f",
@@ -61,7 +62,7 @@ def measure_text_width(font: ImageFont.FreeTypeFont, text: str) -> float:
     return float(bbox[2] - bbox[0])
 
 
-def resolve_font_path(font_query: str, base_dir: Path) -> str:
+def resolve_font_path(font_query: str, bold: bool, base_dir: Path) -> str:
     candidates = [Path(font_query).expanduser()]
     relative_candidate = (base_dir / font_query).expanduser()
     if relative_candidate not in candidates:
@@ -76,16 +77,22 @@ def resolve_font_path(font_query: str, base_dir: Path) -> str:
             "Font lookup requires `fc-match`, or set FONT_QUERY to a .ttf path."
         )
 
-    result = subprocess.run(
-        ["fc-match", "-f", "%{file}\n", font_query],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    font_path = result.stdout.strip().splitlines()[0]
-    if not font_path:
-        raise RuntimeError(f"Could not resolve a font for {font_query!r}")
-    return font_path
+    font_queries = [font_query]
+    if bold:
+        font_queries.insert(0, f"{font_query}:style=Bold")
+
+    for resolved_query in font_queries:
+        result = subprocess.run(
+            ["fc-match", "-f", "%{file}\n", resolved_query],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        font_path = result.stdout.strip().splitlines()[0]
+        if font_path:
+            return font_path
+
+    raise RuntimeError(f"Could not resolve a font for {font_query!r}")
 
 
 def flatten_content(
@@ -313,6 +320,7 @@ def main() -> None:
     fps = int(config["fps"])
     font_size = int(config["font_size"])
     font_query = str(config["font_query"])
+    bold = bool(config["bold"])
     output_path = resolve_output_path(str(config["output_path"]), config_path)
     background_color = str(config["background_color"])
     default_text_color = str(config["default_text_color"])
@@ -330,7 +338,7 @@ def main() -> None:
     if len(char_colors) != len(text):
         raise AssertionError("Text and color arrays must have matching lengths.")
 
-    font_path = resolve_font_path(font_query, config_path.parent)
+    font_path = resolve_font_path(font_query, bold, config_path.parent)
     font = ImageFont.truetype(font_path, font_size)
     ascent, descent = font.getmetrics()
     reveal_prefixes = build_reveal_prefixes(text, count_newlines_in_timing)

@@ -1,8 +1,9 @@
 width: 1920
 height: 1080
 fps: 30
-font_size: 64
+font_size: 80
 font_query: "DejaVu Sans"
+bold: true
 output_path: "generated_type_demo.mp4"
 
 background_color: "#ffffff"
@@ -12,7 +13,7 @@ cursor_width: 4
 line_spacing: 12
 
 typing_cps: 18.0
-hold_seconds: 2.0
+hold_seconds: 2.5
 cursor_blink_period: 0.8
 count_newlines_in_timing: true
 show_first_char_on_first_frame: true
