@@ -2,57 +2,47 @@
 """Render a typewriter-style text animation to MP4.
 
 Usage:
-    python3 render_typewriter_video.py
-
-The easiest way to edit the content is through `CONTENT["segments"]`.
-Each segment carries its own color, so you do not need to count indices.
-
-If you prefer raw text plus character spans, replace `CONTENT` with:
-
-    CONTENT = {
-        "text": "Hello\nWorld",
-        "color_spans": [
-            {"start": 0, "end": 5, "color": "#1e7bf6"},
-        ],
-    }
+    python3 render_typewriter_video.py path/to/config.yaml
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import math
 import shutil
 import subprocess
-from typing import Sequence
+from typing import Any, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
+import yaml
 
 
-WIDTH = 1280
-HEIGHT = 720
-FPS = 30
-FONT_SIZE = 64
-FONT_QUERY = "DejaVu Sans Bold"
-OUTPUT_PATH = Path("generated_type_demo.mp4")
-
-BACKGROUND_COLOR = "#f4f4f8"
-DEFAULT_TEXT_COLOR = "#27272f"
-CURSOR_COLOR = "#27272f"
-CURSOR_WIDTH = 4
-LINE_SPACING = 12
-TYPING_CPS = 18.0
-HOLD_SECONDS = 1.5
-CURSOR_BLINK_PERIOD = 0.8
-COUNT_NEWLINES_IN_TIMING = True
-SHOW_FIRST_CHAR_ON_FIRST_FRAME = True
-
-CONTENT = {
-    "segments": [
-        {"text": "The following are trained with ", "color": "#27272f"},
-        {"text": "RL.", "color": "#1f7aff"},
-        {"text": "\n", "color": "#27272f"},
-        {"text": "No reward tuning. No demos.", "color": "#1f7aff"},
-    ],
+DEFAULT_CONFIG: dict[str, Any] = {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "font_size": 64,
+    "font_query": "DejaVu Sans Bold",
+    "output_path": "generated_type_demo.mp4",
+    "background_color": "#ffffff",
+    "default_text_color": "#27272f",
+    "cursor_color": "#27272f",
+    "cursor_width": 4,
+    "line_spacing": 12,
+    "typing_cps": 18.0,
+    "hold_seconds": 1.5,
+    "cursor_blink_period": 0.8,
+    "count_newlines_in_timing": True,
+    "show_first_char_on_first_frame": True,
+    "content": {
+        "segments": [
+            {"text": "The following are trained with ", "color": "#27272f"},
+            {"text": "RL.", "color": "#1f7aff"},
+            {"text": "\n", "color": "#27272f"},
+            {"text": "No reward tuning. No demos.", "color": "#1f7aff"},
+        ]
+    },
 }
 
 def parse_hex_color(value: str) -> tuple[int, int, int]:
@@ -71,10 +61,15 @@ def measure_text_width(font: ImageFont.FreeTypeFont, text: str) -> float:
     return float(bbox[2] - bbox[0])
 
 
-def resolve_font_path(font_query: str) -> str:
-    candidate = Path(font_query).expanduser()
-    if candidate.exists():
-        return str(candidate)
+def resolve_font_path(font_query: str, base_dir: Path) -> str:
+    candidates = [Path(font_query).expanduser()]
+    relative_candidate = (base_dir / font_query).expanduser()
+    if relative_candidate not in candidates:
+        candidates.append(relative_candidate)
+
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
 
     if not shutil.which("fc-match"):
         raise RuntimeError(
@@ -102,7 +97,7 @@ def flatten_content(
         char_colors: list[tuple[int, int, int]] = []
         for segment in content["segments"]:
             segment_text = segment["text"]
-            segment_color = parse_hex_color(segment.get("color", DEFAULT_TEXT_COLOR))
+            segment_color = parse_hex_color(segment.get("color", "#000000"))
             text_parts.append(segment_text)
             char_colors.extend([segment_color] * len(segment_text))
         return "".join(text_parts), char_colors
@@ -168,20 +163,26 @@ def render_frame(
     font: ImageFont.FreeTypeFont,
     ascent: int,
     descent: int,
+    width: int,
+    height: int,
+    background_color: str,
+    line_spacing: int,
+    cursor_color: str,
+    cursor_width: int,
 ) -> Image.Image:
-    image = Image.new("RGB", (WIDTH, HEIGHT), parse_hex_color(BACKGROUND_COLOR))
+    image = Image.new("RGB", (width, height), parse_hex_color(background_color))
     draw = ImageDraw.Draw(image)
 
     visible_text = text[:visible_prefix]
     lines = visible_text.split("\n") if visible_text else [""]
-    line_height = ascent + descent + LINE_SPACING
+    line_height = ascent + descent + line_spacing
     line_widths = [measure_text_width(font, line) for line in lines]
     block_height = (len(lines) * (ascent + descent)) + (
-        max(0, len(lines) - 1) * LINE_SPACING
+        max(0, len(lines) - 1) * line_spacing
     )
-    top_y = (HEIGHT - block_height) / 2.0
+    top_y = (height - block_height) / 2.0
     baseline_ys = [top_y + ascent + (line_index * line_height) for line_index in range(len(lines))]
-    line_start_xs = [(WIDTH - line_widths[line_index]) / 2.0 for line_index in range(len(lines))]
+    line_start_xs = [(width - line_widths[line_index]) / 2.0 for line_index in range(len(lines))]
 
     global_index = 0
     for line_index, line in enumerate(lines):
@@ -211,19 +212,19 @@ def render_frame(
         cursor_bottom = round(baseline_ys[-1] + descent)
         draw.line(
             [(cursor_x, cursor_top), (cursor_x, cursor_bottom)],
-            fill=parse_hex_color(CURSOR_COLOR),
-            width=CURSOR_WIDTH,
+            fill=parse_hex_color(cursor_color),
+            width=cursor_width,
         )
 
     return image
 
 
-def encode_video(frame_count: int, frame_renderer) -> None:
+def encode_video(frame_count: int, frame_renderer, width: int, height: int, fps: int, output_path: Path) -> None:
     ffmpeg_path = shutil.which("ffmpeg")
     if not ffmpeg_path:
         raise RuntimeError("`ffmpeg` is required to encode the output video.")
 
-    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     command = [
         ffmpeg_path,
         "-y",
@@ -232,9 +233,9 @@ def encode_video(frame_count: int, frame_renderer) -> None:
         "-pix_fmt",
         "rgb24",
         "-s",
-        f"{WIDTH}x{HEIGHT}",
+        f"{width}x{height}",
         "-r",
-        str(FPS),
+        str(fps),
         "-i",
         "-",
         "-an",
@@ -242,7 +243,7 @@ def encode_video(frame_count: int, frame_renderer) -> None:
         "libx264",
         "-pix_fmt",
         "yuv420p",
-        str(OUTPUT_PATH),
+        str(output_path),
     ]
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE)
@@ -261,40 +262,102 @@ def encode_video(frame_count: int, frame_renderer) -> None:
         raise RuntimeError(f"ffmpeg exited with status {return_code}")
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Render a typewriter-style text animation from a YAML config.",
+    )
+    parser.add_argument("config_path", help="Path to the YAML config file.")
+    return parser.parse_args()
+
+
+def load_config(config_path: Path) -> dict[str, Any]:
+    raw = yaml.safe_load(config_path.read_text())
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("The YAML config must contain a top-level mapping.")
+
+    config = dict(DEFAULT_CONFIG)
+    config.update({key: value for key, value in raw.items() if key != "content"})
+
+    raw_content = raw.get("content")
+    if raw_content is None:
+        legacy_content_keys = ("segments", "text", "color_spans")
+        if any(key in raw for key in legacy_content_keys):
+            raw_content = {key: raw[key] for key in legacy_content_keys if key in raw}
+
+    if raw_content is None:
+        config["content"] = DEFAULT_CONFIG["content"]
+    elif not isinstance(raw_content, dict):
+        raise ValueError("`content` must be a mapping.")
+    else:
+        config["content"] = raw_content
+
+    return config
+
+
+def resolve_output_path(output_value: str, config_path: Path) -> Path:
+    output_path = Path(output_value).expanduser()
+    if output_path.is_absolute():
+        return output_path
+    return (config_path.parent / output_path).resolve()
+
+
 def main() -> None:
-    default_color = parse_hex_color(DEFAULT_TEXT_COLOR)
-    text, char_colors = flatten_content(CONTENT, default_color)
+    args = parse_args()
+    config_path = Path(args.config_path).expanduser().resolve()
+    config = load_config(config_path)
+
+    width = int(config["width"])
+    height = int(config["height"])
+    fps = int(config["fps"])
+    font_size = int(config["font_size"])
+    font_query = str(config["font_query"])
+    output_path = resolve_output_path(str(config["output_path"]), config_path)
+    background_color = str(config["background_color"])
+    default_text_color = str(config["default_text_color"])
+    cursor_color = str(config["cursor_color"])
+    cursor_width = int(config["cursor_width"])
+    line_spacing = int(config["line_spacing"])
+    typing_cps = float(config["typing_cps"])
+    hold_seconds = float(config["hold_seconds"])
+    cursor_blink_period = float(config["cursor_blink_period"])
+    count_newlines_in_timing = bool(config["count_newlines_in_timing"])
+    show_first_char_on_first_frame = bool(config["show_first_char_on_first_frame"])
+
+    default_color = parse_hex_color(default_text_color)
+    text, char_colors = flatten_content(config["content"], default_color)
     if len(char_colors) != len(text):
         raise AssertionError("Text and color arrays must have matching lengths.")
 
-    font_path = resolve_font_path(FONT_QUERY)
-    font = ImageFont.truetype(font_path, FONT_SIZE)
+    font_path = resolve_font_path(font_query, config_path.parent)
+    font = ImageFont.truetype(font_path, font_size)
     ascent, descent = font.getmetrics()
-    reveal_prefixes = build_reveal_prefixes(text, COUNT_NEWLINES_IN_TIMING)
+    reveal_prefixes = build_reveal_prefixes(text, count_newlines_in_timing)
 
     if reveal_prefixes:
-        if SHOW_FIRST_CHAR_ON_FIRST_FRAME:
-            typing_duration = max(0.0, (len(reveal_prefixes) - 1) / TYPING_CPS)
+        if show_first_char_on_first_frame:
+            typing_duration = max(0.0, (len(reveal_prefixes) - 1) / typing_cps)
         else:
-            typing_duration = len(reveal_prefixes) / TYPING_CPS
+            typing_duration = len(reveal_prefixes) / typing_cps
     else:
         typing_duration = 0.0
-    total_duration = typing_duration + HOLD_SECONDS
-    frame_count = max(1, math.ceil(total_duration * FPS))
+    total_duration = typing_duration + hold_seconds
+    frame_count = max(1, math.ceil(total_duration * fps))
 
     def frame_renderer(frame_index: int) -> Image.Image:
-        elapsed_seconds = frame_index / FPS
+        elapsed_seconds = frame_index / fps
         visible_prefix, typing_finished, hold_elapsed = reveal_prefix_for_time(
             elapsed_seconds=elapsed_seconds,
             reveal_prefixes=reveal_prefixes,
-            typing_cps=TYPING_CPS,
-            show_first_char_on_first_frame=SHOW_FIRST_CHAR_ON_FIRST_FRAME,
+            typing_cps=typing_cps,
+            show_first_char_on_first_frame=show_first_char_on_first_frame,
         )
 
         if typing_finished:
             cursor_visible = cursor_visible_after_typing(
                 hold_elapsed=hold_elapsed,
-                blink_period=CURSOR_BLINK_PERIOD,
+                blink_period=cursor_blink_period,
             )
         else:
             cursor_visible = True
@@ -307,10 +370,23 @@ def main() -> None:
             font=font,
             ascent=ascent,
             descent=descent,
+            width=width,
+            height=height,
+            background_color=background_color,
+            line_spacing=line_spacing,
+            cursor_color=cursor_color,
+            cursor_width=cursor_width,
         )
 
-    encode_video(frame_count=frame_count, frame_renderer=frame_renderer)
-    print(f"Wrote {OUTPUT_PATH}")
+    encode_video(
+        frame_count=frame_count,
+        frame_renderer=frame_renderer,
+        width=width,
+        height=height,
+        fps=fps,
+        output_path=output_path,
+    )
+    print(f"Wrote {output_path}")
 
 
 if __name__ == "__main__":

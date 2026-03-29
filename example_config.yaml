@@ -1,0 +1,28 @@
+width: 1920
+height: 1080
+fps: 30
+font_size: 64
+font_query: "DejaVu Sans"
+output_path: "generated_type_demo.mp4"
+
+background_color: "#ffffff"
+default_text_color: "#27272f"
+cursor_color: "#27272f"
+cursor_width: 4
+line_spacing: 12
+
+typing_cps: 18.0
+hold_seconds: 2.0
+cursor_blink_period: 0.8
+count_newlines_in_timing: true
+show_first_char_on_first_frame: true
+
+content:
+  segments:
+    - text: "This video was generated"
+    - text: "\n"
+    - text: "by a "
+    - text: "Python script."
+      color: "#1f7aff"
+    - text: "\n"
+    - text: "Not a movie editor."
