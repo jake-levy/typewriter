@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import math
+import re
 import shutil
 import subprocess
 from typing import Any, Sequence
@@ -30,6 +31,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "default_text_color": "#27272f",
     "cursor_color": "#27272f",
     "cursor_width": 4,
+    "horizontal_padding": 96,
     "line_spacing": 12,
     "typing_cps": 18.0,
     "hold_seconds": 1.5,
@@ -162,6 +164,91 @@ def cursor_visible_after_typing(hold_elapsed: float, blink_period: float) -> boo
     return phase < (blink_period / 2.0)
 
 
+def split_token_to_fit(
+    token: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: float,
+) -> tuple[str, str]:
+    if not token:
+        return "", ""
+
+    best_end = 1
+    for end_index in range(1, len(token) + 1):
+        candidate = token[:end_index]
+        if measure_text_width(font, candidate) <= max_width or end_index == 1:
+            best_end = end_index
+        else:
+            break
+    return token[:best_end], token[best_end:]
+
+
+def wrap_paragraph(
+    paragraph: str,
+    start_index: int,
+    font: ImageFont.FreeTypeFont,
+    max_width: float,
+) -> list[tuple[str, int]]:
+    if paragraph == "":
+        return [("", start_index)]
+
+    lines: list[tuple[str, int]] = []
+    current_line = ""
+    current_start = start_index
+    tokens = re.findall(r"\S+\s*|\s+", paragraph)
+
+    for token in tokens:
+        remaining = token
+        while remaining:
+            candidate = current_line + remaining
+            if measure_text_width(font, candidate) <= max_width:
+                current_line = candidate
+                remaining = ""
+                continue
+
+            if current_line:
+                lines.append((current_line, current_start))
+                current_start += len(current_line)
+                current_line = ""
+                continue
+
+            fitting_prefix, remaining = split_token_to_fit(remaining, font, max_width)
+            lines.append((fitting_prefix, current_start))
+            current_start += len(fitting_prefix)
+
+    if current_line or not lines:
+        lines.append((current_line, current_start))
+
+    return lines
+
+
+def wrap_visible_text(
+    visible_text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: float,
+) -> list[tuple[str, int]]:
+    if not visible_text:
+        return [("", 0)]
+
+    wrapped_lines: list[tuple[str, int]] = []
+    source_index = 0
+    paragraphs = visible_text.split("\n")
+
+    for paragraph_index, paragraph in enumerate(paragraphs):
+        wrapped_lines.extend(
+            wrap_paragraph(
+                paragraph=paragraph,
+                start_index=source_index,
+                font=font,
+                max_width=max_width,
+            )
+        )
+        source_index += len(paragraph)
+        if paragraph_index < len(paragraphs) - 1:
+            source_index += 1
+
+    return wrapped_lines
+
+
 def render_frame(
     text: str,
     char_colors: Sequence[tuple[int, int, int]],
@@ -176,23 +263,28 @@ def render_frame(
     line_spacing: int,
     cursor_color: str,
     cursor_width: int,
+    horizontal_padding: int,
 ) -> Image.Image:
     image = Image.new("RGB", (width, height), parse_hex_color(background_color))
     draw = ImageDraw.Draw(image)
 
     visible_text = text[:visible_prefix]
-    lines = visible_text.split("\n") if visible_text else [""]
+    max_text_width = max(1, width - (2 * horizontal_padding) - cursor_width)
+    wrapped_lines = wrap_visible_text(
+        visible_text=visible_text,
+        font=font,
+        max_width=max_text_width,
+    )
     line_height = ascent + descent + line_spacing
-    line_widths = [measure_text_width(font, line) for line in lines]
-    block_height = (len(lines) * (ascent + descent)) + (
-        max(0, len(lines) - 1) * line_spacing
+    line_widths = [measure_text_width(font, line_text) for line_text, _ in wrapped_lines]
+    block_height = (len(wrapped_lines) * (ascent + descent)) + (
+        max(0, len(wrapped_lines) - 1) * line_spacing
     )
     top_y = (height - block_height) / 2.0
-    baseline_ys = [top_y + ascent + (line_index * line_height) for line_index in range(len(lines))]
-    line_start_xs = [(width - line_widths[line_index]) / 2.0 for line_index in range(len(lines))]
+    baseline_ys = [top_y + ascent + (line_index * line_height) for line_index in range(len(wrapped_lines))]
+    line_start_xs = [(width - line_widths[line_index]) / 2.0 for line_index in range(len(wrapped_lines))]
 
-    global_index = 0
-    for line_index, line in enumerate(lines):
+    for line_index, (line, source_start_index) in enumerate(wrapped_lines):
         line_start_x = line_start_xs[line_index]
         baseline_y = baseline_ys[line_index]
 
@@ -204,14 +296,10 @@ def render_frame(
             draw.text(
                 (line_start_x + prefix_widths[char_index], baseline_y),
                 char,
-                fill=char_colors[global_index],
+                fill=char_colors[source_start_index + char_index],
                 font=font,
                 anchor="ls",
             )
-            global_index += 1
-
-        if line_index < len(lines) - 1:
-            global_index += 1
 
     if cursor_visible:
         cursor_x = round(line_start_xs[-1] + line_widths[-1])
@@ -326,6 +414,7 @@ def main() -> None:
     default_text_color = str(config["default_text_color"])
     cursor_color = str(config["cursor_color"])
     cursor_width = int(config["cursor_width"])
+    horizontal_padding = int(config["horizontal_padding"])
     line_spacing = int(config["line_spacing"])
     typing_cps = float(config["typing_cps"])
     hold_seconds = float(config["hold_seconds"])
@@ -384,6 +473,7 @@ def main() -> None:
             line_spacing=line_spacing,
             cursor_color=cursor_color,
             cursor_width=cursor_width,
+            horizontal_padding=horizontal_padding,
         )
 
     encode_video(
